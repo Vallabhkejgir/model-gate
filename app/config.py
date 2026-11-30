@@ -42,6 +42,23 @@ def _normalize_database_url(raw: str | None) -> str:
     return cleaned
 
 
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    """Parse boolean environment variable string."""
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_cors_origins(raw: str | None) -> tuple[str, ...]:
+    """Parse comma-separated CORS origins; 'none' or empty disables wildcard CORS."""
+    if raw is None:
+        return ("*",)
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in {"none", "false", "off", "[]"}:
+        return ()
+    return tuple(item.strip() for item in cleaned.split(",") if item.strip())
+
+
 @dataclass
 class Settings:
     """Application settings loaded from environment variables."""
@@ -119,6 +136,36 @@ class Settings:
     upstream_max_keepalive_connections: int = field(
         default_factory=lambda: int(
             os.environ.get("UPSTREAM_MAX_KEEPALIVE_CONNECTIONS", "20")
+        )
+    )
+    enable_admin_routes: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("ENABLE_ADMIN_ROUTES"), default=True
+        )
+    )
+    enable_public_health: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("ENABLE_PUBLIC_HEALTH"), default=True
+        )
+    )
+    hide_health_details: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("HIDE_HEALTH_DETAILS"), default=False
+        )
+    )
+    max_request_body_bytes: int = field(
+        default_factory=lambda: int(
+            os.environ.get("MAX_REQUEST_BODY_BYTES", "262144")
+        )
+    )
+    admin_auth_failure_rpm_limit: int = field(
+        default_factory=lambda: int(
+            os.environ.get("ADMIN_AUTH_FAILURE_RPM_LIMIT", "5")
+        )
+    )
+    cors_allow_origins: tuple[str, ...] = field(
+        default_factory=lambda: _parse_cors_origins(
+            os.environ.get("CORS_ALLOW_ORIGINS")
         )
     )
 

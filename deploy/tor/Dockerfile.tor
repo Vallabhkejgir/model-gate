@@ -1,0 +1,19 @@
+FROM debian:bookworm-slim
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tor ca-certificates && \
+    apt-get clean && \
+    groupadd -g 10001 modelgate && \
+    usermod -u 10001 -g 10001 debian-tor && \
+    mkdir -p /var/lib/tor/model_gate/authorized_clients /run/model-gate && \
+    chown -R 10001:10001 /var/lib/tor /run/model-gate && \
+    chmod 0700 /var/lib/tor /var/lib/tor/model_gate /var/lib/tor/model_gate/authorized_clients && \
+    chmod 0750 /run/model-gate
+
+COPY deploy/tor/torrc /etc/tor/torrc
+COPY deploy/tor/entrypoint.sh /usr/local/bin/tor-entrypoint.sh
+RUN chmod 0644 /etc/tor/torrc && chmod 0755 /usr/local/bin/tor-entrypoint.sh
+
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/tor-entrypoint.sh"]

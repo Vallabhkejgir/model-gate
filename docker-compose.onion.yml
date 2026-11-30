@@ -1,0 +1,85 @@
+services:
+  model-gate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: model-gate-app
+    restart: unless-stopped
+    expose: []
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=
+      - DATABASE_PATH=/data/model_gate.db
+      - ENABLE_ADMIN_ROUTES=false
+      - ENABLE_PUBLIC_HEALTH=true
+      - HIDE_HEALTH_DETAILS=true
+      - MAX_REQUEST_BODY_BYTES=262144
+      - ADMIN_AUTH_FAILURE_RPM_LIMIT=5
+      - CORS_ALLOW_ORIGINS=none
+      - UPSTREAM_TIMEOUT_SECONDS=90.0
+      - UPSTREAM_STREAM_READ_TIMEOUT_SECONDS=360.0
+      - SSE_HEARTBEAT_INTERVAL_SECONDS=10.0
+    volumes:
+      - model_gate_data:/data
+      - model_gate_socket:/run/model-gate
+    networks:
+      mg_egress_net:
+        ipv4_address: 172.28.0.10
+    read_only: true
+    tmpfs:
+      - /tmp:size=16M,noexec,nosuid,nodev,mode=1777
+    pids_limit: 128
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  tor-hs:
+    build:
+      context: .
+      dockerfile: deploy/tor/Dockerfile.tor
+    container_name: model-gate-tor-hs
+    restart: unless-stopped
+    depends_on:
+      - model-gate
+    expose: []
+    environment:
+      - REQUIRE_TOR_CLIENT_AUTH=1
+    volumes:
+      - tor_hs_keys:/var/lib/tor
+      - model_gate_socket:/run/model-gate
+    networks:
+      mg_egress_net:
+        ipv4_address: 172.28.0.20
+    read_only: true
+    tmpfs:
+      - /tmp:size=16M,noexec,nosuid,nodev,mode=1777
+    pids_limit: 64
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1.0
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  model_gate_data:
+  tor_hs_keys:
+  model_gate_socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=4m,uid=10001,gid=10001,mode=0750,noexec,nosuid,nodev"
+
+networks:
+  mg_egress_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

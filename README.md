@@ -128,6 +128,58 @@ for chunk in stream:
 
 ---
 
+## Hardened Tor v3 Onion Service (`.onion`) Deployment
+
+`model-gate` includes a zero-clearnet, zero-trust Tor v3 Hidden Service deployment blueprint (`docker-compose.onion.yml`, `Dockerfile`, `deploy/tor/`, `deploy/firewall/egress-lockdown.sh`, and `deploy/systemd/model-gate.service`):
+
+1. **Zero Clearnet Ingress (`--uds /run/model-gate/uvicorn.sock`)**: Uvicorn binds exclusively to an in-memory `tmpfs` Unix domain socket shared with the `tor-hs` container. Zero host TCP ports are published.
+2. **Physical Control-Plane Separation (`ENABLE_ADMIN_ROUTES=false`)**: On the dark-web consumer `.onion` endpoint, `/admin` and `/admin/api/*` are completely unmounted. Operator key management runs out-of-band via `docker exec model-gate-app python cli.py ...` over SQLite WAL.
+3. **Mandatory Tor v3 `x25519` Client Authorization**: `deploy/tor/entrypoint.sh` refuses to start the hidden service unless at least one `*.auth` client public key is provisioned in `/var/lib/tor/model_gate/authorized_clients/`.
+4. **Pre-Parse OOM Payload Cap & Zero-Fingerprint Responses**: `HardenedRequestGuardMiddleware` validates `vk_live_<8-hex>_<secret>` token format before reading request body streams, caps request bodies at `MAX_REQUEST_BODY_BYTES=262144` (256 KiB), strips `/health` metadata (`HIDE_HEALTH_DETAILS=true`), and enforces strict security headers.
+5. **Outbound Egress Firewall Jail (`deploy/firewall/egress-lockdown.sh`)**: Restricts `model-gate` outbound clearnet TCP traffic exclusively to `generativelanguage.googleapis.com:443`.
+
+### Provisioning & Launching the `.onion` Stack
+
+```bash
+# 1. Copy the hardened Tor environment template
+cp .env.onion.example .env
+
+# 2. Generate a Tor v3 x25519 client authorization keypair
+python deploy/tor/generate_onion_client_auth.py --client alice --out-dir ./tor_client_keys
+
+# 3. Launch the hardened 2-container stack (zero host TCP ports exposed)
+docker compose -f docker-compose.onion.yml up -d --build
+
+# 4. Issue a scoped consumer virtual key out-of-band via CLI
+docker exec model-gate-app python cli.py create-key \
+  --name "alice" \
+  --models "limited-default,gemini-flash-lite" \
+  --rpm 15 \
+  --budget 50000
+```
+
+### Connecting via Tor (`socks5h://`)
+
+Consumers **must** use `socks5h://` (or `curl --socks5-hostname`) so `.onion` resolution occurs inside the Tor SOCKS5 tunnel:
+
+```python
+import httpx
+from openai import OpenAI
+
+http_client = httpx.Client(
+    proxy="socks5h://127.0.0.1:9050",
+    timeout=httpx.Timeout(connect=30.0, read=360.0, write=30.0, pool=30.0),
+)
+
+client = OpenAI(
+    base_url="http://your56characterv3onionaddresshere234567abcdef.onion/v1",
+    api_key="vk_live_a1b2c3d4_your_issued_virtual_key_secret",
+    http_client=http_client,
+)
+```
+
+---
+
 ## Running Tests
 
 ```bash

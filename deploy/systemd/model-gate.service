@@ -1,0 +1,40 @@
+[Unit]
+Description=Model-Gate Zero-Leak Gemini Proxy (Hardened Tor Hidden Service Backend)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=modelgate
+Group=debian-tor
+UMask=0007
+WorkingDirectory=/opt/model-gate
+EnvironmentFile=/opt/model-gate/.env
+RuntimeDirectory=model-gate
+RuntimeDirectoryMode=0750
+ExecStart=/opt/model-gate/.venv/bin/uvicorn app.main:app \
+    --uds /run/model-gate/uvicorn.sock \
+    --no-server-header \
+    --no-access-log \
+    --no-date-header \
+    --limit-concurrency 64 \
+    --limit-max-requests 5000 \
+    --timeout-keep-alive 15
+Restart=always
+RestartSec=3
+
+# Systemd sandboxing & privilege lockdown
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/model-gate /run/model-gate
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
