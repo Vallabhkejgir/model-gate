@@ -24,7 +24,16 @@ import sys
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from deploy.tor.generate_onion_client_auth import build_tor_auth_records
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parents[1]
+for _candidate in (str(_REPO_ROOT), str(_SCRIPT_DIR)):
+    if _candidate not in sys.path:
+        sys.path.insert(0, _candidate)
+
+try:
+    from deploy.tor.generate_onion_client_auth import build_tor_auth_records
+except ImportError:
+    from generate_onion_client_auth import build_tor_auth_records  # type: ignore[no-redef]
 
 _TOR_ED25519_SECRET_HEADER = b"== ed25519v1-secret: type0 ==\x00\x00\x00"
 _TOR_ED25519_PUBLIC_HEADER = b"== ed25519v1-public: type0 ==\x00\x00\x00"

@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -535,6 +536,36 @@ def test_cloud_decoy_port_isolation_and_render_cloud_bundle_files():
     assert "Dockerfile.onion-cloud" in render_yaml_text
     assert "BOOTSTRAP_VIRTUAL_KEY" in render_yaml_text
     assert 'ENABLE_ADMIN_ROUTES' in render_yaml_text
+
+
+def test_generate_render_onion_secrets_runs_from_external_working_directory(
+    tmp_path: Path,
+):
+    """Running generate_render_onion_secrets.py via absolute path from an external CWD succeeds without ModuleNotFoundError."""
+    repo_root = Path(__file__).resolve().parent.parent
+    script_abs = repo_root / "deploy" / "tor" / "generate_render_onion_secrets.py"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script_abs),
+            "--client",
+            "ext_cwd_user",
+            "--out-dir",
+            str(tmp_path / "ext_out"),
+            "--json",
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"External CWD execution failed: {proc.stderr}"
+    payload = json.loads(proc.stdout)
+    assert payload["client_name"] == "ext_cwd_user"
+    assert payload["TOR_HS_HOSTNAME"].endswith(".onion")
+    assert (tmp_path / "ext_out" / "ext_cwd_user.auth_private").exists()
+
 
 
 
