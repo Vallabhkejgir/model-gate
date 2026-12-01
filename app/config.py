@@ -113,6 +113,41 @@ class Settings:
     bootstrap_key_records: str = field(
         default_factory=lambda: os.environ.get("BOOTSTRAP_KEY_RECORDS", "").strip()
     )
+    bootstrap_virtual_key: str = field(
+        default_factory=lambda: os.environ.get("BOOTSTRAP_VIRTUAL_KEY", "").strip()
+    )
+    bootstrap_key_name: str = field(
+        default_factory=lambda: os.environ.get(
+            "BOOTSTRAP_KEY_NAME", "render-client"
+        ).strip()
+        or "render-client"
+    )
+    bootstrap_key_models: str = field(
+        default_factory=lambda: os.environ.get(
+            "BOOTSTRAP_KEY_MODELS", "limited-default,gemini-flash-lite"
+        ).strip()
+        or "limited-default,gemini-flash-lite"
+    )
+    bootstrap_key_rpm: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_RPM", "15") or "15"
+        )
+    )
+    bootstrap_key_budget: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_BUDGET", "50000") or "50000"
+        )
+    )
+    bootstrap_key_max_tokens: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_MAX_TOKENS", "1024") or "1024"
+        )
+    )
+    bootstrap_key_max_input_chars: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_MAX_INPUT_CHARS", "16000") or "16000"
+        )
+    )
     upstream_timeout_seconds: float = field(
         default_factory=lambda: float(
             os.environ.get("UPSTREAM_TIMEOUT_SECONDS", "60.0")

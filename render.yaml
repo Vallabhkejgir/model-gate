@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: model-gate-onion
+    runtime: docker
+    dockerfilePath: ./Dockerfile.onion-cloud
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: KEY_HASH_PEPPER
+        sync: false
+      - key: ADMIN_MASTER_KEY
+        sync: false
+      - key: TOR_HS_ED25519_SECRET_B64
+        sync: false
+      - key: TOR_HS_ED25519_PUBLIC_B64
+        sync: false
+      - key: TOR_HS_HOSTNAME
+        sync: false
+      - key: TOR_CLIENT_AUTH_LINE
+        sync: false
+      - key: BOOTSTRAP_VIRTUAL_KEY
+        sync: false
+      - key: BOOTSTRAP_KEY_NAME
+        value: "alice"
+      - key: BOOTSTRAP_KEY_MODELS
+        value: "limited-default,gemini-flash-lite"
+      - key: BOOTSTRAP_KEY_RPM
+        value: "15"
+      - key: BOOTSTRAP_KEY_BUDGET
+        value: "50000"
+      - key: BOOTSTRAP_KEY_MAX_TOKENS
+        value: "1024"
+      - key: BOOTSTRAP_KEY_MAX_INPUT_CHARS
+        value: "16000"
+      - key: REQUIRE_TOR_CLIENT_AUTH
+        value: "1"
+      - key: ENABLE_ADMIN_ROUTES
+        value: "false"
+      - key: ENABLE_PUBLIC_HEALTH
+        value: "true"
+      - key: HIDE_HEALTH_DETAILS
+        value: "true"
+      - key: MAX_REQUEST_BODY_BYTES
+        value: "262144"
+      - key: CORS_ALLOW_ORIGINS
+        value: "none"
+      - key: UPSTREAM_TIMEOUT_SECONDS
+        value: "90.0"
+      - key: UPSTREAM_STREAM_READ_TIMEOUT_SECONDS
+        value: "360.0"
+      - key: SSE_HEARTBEAT_INTERVAL_SECONDS
+        value: "10.0"

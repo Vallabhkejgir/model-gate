@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -13,11 +14,22 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.config import reload_settings
+from app.database import init_db
 from app.main import app
+from app.security import parse_virtual_key_id
+from deploy.tor.cloud_decoy_port import build_decoy_response
 from deploy.tor.generate_onion_client_auth import (
     build_tor_auth_records,
     generate_x25519_keypair_b32,
     main as gen_auth_main,
+)
+from deploy.tor.generate_render_onion_secrets import (
+    _ed_encode_point,
+    _ed_scalarmult_base,
+    compute_tor_v3_onion_hostname,
+    generate_render_onion_bundle,
+    generate_tor_v3_hs_identity,
+    main as gen_render_main,
 )
 from tests.conftest import DUMMY_ADMIN_KEY, DUMMY_GEMINI_KEY, DUMMY_PEPPER
 
@@ -370,5 +382,159 @@ def test_bootstrap_onion_skip_docker_execution(tmp_path: Path):
     assert priv_file.exists()
     assert auth_file.read_text(encoding="utf-8").strip().startswith("descriptor:x25519:")
     assert ":descriptor:x25519:" in priv_file.read_text(encoding="utf-8").strip()
+
+
+def test_generate_render_onion_secrets_tor_v3_ed25519_and_checksum_spec(
+    tmp_path: Path, capsys
+):
+    """Verify Tor v3 Ed25519 96B/64B binary headers, SHA3-256 56-char .onion checksum, pure-Python fallback, and bundle output."""
+    deterministic_seed = bytes(range(32))
+    hs = generate_tor_v3_hs_identity(seed=deterministic_seed)
+
+    secret_bytes = base64.b64decode(str(hs["hs_secret_b64"]))
+    public_bytes = base64.b64decode(str(hs["hs_public_b64"]))
+    assert len(secret_bytes) == 96
+    assert len(public_bytes) == 64
+    assert secret_bytes[:32] == b"== ed25519v1-secret: type0 ==\x00\x00\x00"
+    assert public_bytes[:32] == b"== ed25519v1-public: type0 ==\x00\x00\x00"
+
+    # Verify clamped scalar in secret_bytes matches pure-Python Ed25519 public key derivation
+    clamped_scalar = int.from_bytes(secret_bytes[32:64], "little")
+    pure_pub_32 = _ed_encode_point(_ed_scalarmult_base(clamped_scalar))
+    assert public_bytes[32:] == pure_pub_32
+
+    # Verify 56-char .onion hostname obeys Tor rend-spec-v3 SHA3-256 checksum
+    onion_hostname = str(hs["onion_hostname"])
+    assert onion_hostname.endswith(".onion")
+    onion_id = onion_hostname[: -len(".onion")]
+    assert len(onion_id) == 56
+    decoded_raw = base64.b32decode(onion_id.upper())
+    assert len(decoded_raw) == 35
+    assert decoded_raw[:32] == public_bytes[32:]
+    assert decoded_raw[34:35] == b"\x03"
+    expected_checksum = hashlib.sha3_256(
+        b".onion checksum" + public_bytes[32:] + b"\x03"
+    ).digest()[:2]
+    assert decoded_raw[32:34] == expected_checksum
+    assert compute_tor_v3_onion_hostname(public_bytes[32:]) == onion_hostname
+
+    # Verify CLI JSON bundle and file output
+    rc = gen_render_main(
+        [
+            "--client",
+            "render_alice",
+            "--models",
+            "limited-default,gemini-flash-lite",
+            "--rpm",
+            "20",
+            "--budget",
+            "75000",
+            "--out-dir",
+            str(tmp_path),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    bundle = json.loads(capsys.readouterr().out)
+    assert bundle["TOR_HS_HOSTNAME"].endswith(".onion")
+    assert len(bundle["TOR_HS_HOSTNAME"]) == 62
+    assert bundle["TOR_CLIENT_AUTH_LINE"].startswith("descriptor:x25519:")
+    assert bundle["client_auth_private_line"].startswith(
+        f"{bundle['onion_id']}:descriptor:x25519:"
+    )
+    assert parse_virtual_key_id(bundle["BOOTSTRAP_VIRTUAL_KEY"]) is not None
+    assert (tmp_path / "render_alice.auth_private").exists()
+    assert (tmp_path / "render_alice.auth").exists()
+
+
+def test_bootstrap_virtual_key_seeds_on_init_db_without_ssh_shell(
+    client: TestClient, tmp_path: Path
+):
+    """BOOTSTRAP_VIRTUAL_KEY idempotently seeds a usable virtual consumer key during init_db() and authenticates /v1/models."""
+    bundle = generate_render_onion_bundle(
+        client_name="render_free_user",
+        allowed_models="limited-default,gemini-flash-lite",
+        rpm_limit=12,
+        token_budget=25000,
+    )
+    bootstrap_vk = str(bundle["BOOTSTRAP_VIRTUAL_KEY"])
+    db_file = str(tmp_path / "render_bootstrap.db")
+
+    reload_settings(
+        gemini_api_key=DUMMY_GEMINI_KEY,
+        admin_master_key=DUMMY_ADMIN_KEY,
+        key_hash_pepper=DUMMY_PEPPER,
+        database_url="",
+        database_path=db_file,
+        bootstrap_virtual_key=bootstrap_vk,
+        bootstrap_key_name="render_free_user",
+        bootstrap_key_models="limited-default,gemini-flash-lite",
+        bootstrap_key_rpm=12,
+        bootstrap_key_budget=25000,
+    )
+    # Call init_db twice to verify idempotency (ON CONFLICT DO NOTHING)
+    init_db(db_file)
+    init_db(db_file)
+
+    resp = client.get(
+        "/v1/models",
+        headers={"Authorization": f"Bearer {bootstrap_vk}"},
+    )
+    assert resp.status_code == 200
+    model_ids = [m["id"] for m in resp.json()["data"]]
+    assert model_ids == ["limited-default", "gemini-flash-lite"]
+
+
+def test_cloud_decoy_port_isolation_and_render_cloud_bundle_files():
+    """Verify cloud_decoy_port.py has zero app imports, serves 200 only on / and /health, and cloud Docker files use LF."""
+    status_root, body_root = build_decoy_response("GET", "/")
+    assert status_root == 200
+    assert json.loads(body_root.decode("utf-8")) == {"status": "ok"}
+
+    status_health, body_health = build_decoy_response("GET", "/health?probe=1")
+    assert status_health == 200
+    assert json.loads(body_health.decode("utf-8")) == {"status": "ok"}
+
+    status_head, _ = build_decoy_response("HEAD", "/health")
+    assert status_head == 200
+
+    for forbidden_path in ("/v1/models", "/v1/chat/completions", "/admin", "/admin/api/keys"):
+        st, body = build_decoy_response("GET", forbidden_path)
+        assert st == 404
+        assert json.loads(body.decode("utf-8"))["error"]["code"] == "http_404"
+
+    st_post, _ = build_decoy_response("POST", "/health")
+    assert st_post == 404
+
+    repo_root = Path(__file__).resolve().parent.parent
+    decoy_src = (repo_root / "deploy" / "tor" / "cloud_decoy_port.py").read_text(
+        encoding="utf-8"
+    )
+    assert "from app" not in decoy_src
+    assert "import app" not in decoy_src
+
+    for rel_path in (
+        "deploy/tor/cloud_entrypoint.sh",
+        "Dockerfile.onion-cloud",
+        "render.yaml",
+    ):
+        fpath = repo_root / rel_path
+        assert fpath.exists(), f"{rel_path} must exist"
+        raw = fpath.read_bytes()
+        assert b"\r\n" not in raw, f"{rel_path} must use LF line endings"
+
+    entrypoint_text = (repo_root / "deploy" / "tor" / "cloud_entrypoint.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "TOR_HS_ED25519_SECRET_B64" in entrypoint_text
+    assert "TOR_CLIENT_AUTH_LINE" in entrypoint_text
+    assert "cloud_decoy_port.py" in entrypoint_text
+    assert "--uds" in entrypoint_text
+
+    render_yaml_text = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    assert "Dockerfile.onion-cloud" in render_yaml_text
+    assert "BOOTSTRAP_VIRTUAL_KEY" in render_yaml_text
+    assert 'ENABLE_ADMIN_ROUTES' in render_yaml_text
+
 
 

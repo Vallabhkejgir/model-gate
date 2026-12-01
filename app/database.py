@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from app.config import _normalize_database_url, get_settings
 from app.security import (
     generate_virtual_key,
+    hash_virtual_key,
     parse_virtual_key_id,
     verify_virtual_key_hash,
 )
@@ -369,6 +370,8 @@ def init_db(db_path: str | None = None) -> None:
     cfg = get_settings()
     if cfg.bootstrap_key_records and cfg.bootstrap_key_records.strip():
         seed_bootstrap_key_records(cfg.bootstrap_key_records, db_path=db_path)
+    if cfg.bootstrap_virtual_key and cfg.bootstrap_virtual_key.strip():
+        seed_bootstrap_virtual_key(cfg.bootstrap_virtual_key, db_path=db_path)
 
 
 def _row_to_key_dict(row: Any) -> Dict[str, Any]:
@@ -903,3 +906,61 @@ def seed_bootstrap_key_records(
 
     clear_key_cache()
     return inserted
+
+
+def seed_bootstrap_virtual_key(
+    plaintext_key: str | None = None,
+    db_path: str | None = None,
+) -> bool:
+    """Idempotently seed a pre-generated vk_live_<8-hex>_<secret> token from BOOTSTRAP_VIRTUAL_KEY."""
+    cfg = get_settings()
+    raw_token = (
+        plaintext_key if plaintext_key is not None else cfg.bootstrap_virtual_key
+    )
+    if not raw_token or not raw_token.strip():
+        return False
+
+    cleaned_token = raw_token.strip()
+    key_id = parse_virtual_key_id(cleaned_token)
+    if not key_id:
+        return False
+
+    key_prefix = f"vk_live_{key_id}"
+    key_hash = hash_virtual_key(cleaned_token, cfg.key_hash_pepper)
+    allowed_models = [
+        m.strip()
+        for m in (cfg.bootstrap_key_models or "").split(",")
+        if m.strip()
+    ] or [cfg.default_limited_model]
+    budget = cfg.bootstrap_key_budget if cfg.bootstrap_key_budget > 0 else None
+    now = utc_now_iso()
+
+    with get_db_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO virtual_keys (
+                key_id, key_prefix, key_hash, name, allowed_models,
+                forced_system_prompt, max_tokens_per_request, max_input_chars,
+                rpm_limit, token_budget, tokens_used, prompt_tokens_used,
+                completion_tokens_used, requests_count, is_active,
+                expires_at, created_at, last_used_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, 0, 0, 0, 1, NULL, ?, NULL)
+            ON CONFLICT (key_id) DO NOTHING
+            """,
+            (
+                key_id,
+                key_prefix,
+                key_hash,
+                cfg.bootstrap_key_name or "render-client",
+                json.dumps(allowed_models),
+                int(cfg.bootstrap_key_max_tokens or 1024),
+                int(cfg.bootstrap_key_max_input_chars or 16000),
+                int(cfg.bootstrap_key_rpm or 15),
+                budget,
+                now,
+            ),
+        )
+
+    clear_key_cache()
+    return True
+

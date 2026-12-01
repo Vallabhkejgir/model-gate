@@ -162,7 +162,26 @@ For offline credential generation and verification without launching Docker cont
 bash deploy/tor/bootstrap-onion.sh --client alice --out-dir ./tor_clients --skip-docker
 ```
 
-#### Option B: Step-by-Step Manual Provisioning
+#### Option B: Zero-Cost Render Free Docker Deployment (`Dockerfile.onion-cloud` + `render.yaml`)
+
+Deploy `model-gate` 24/7 for `$0` on Render's Free Docker Web Service tier (or Hugging Face Spaces Free Docker):
+- **Isolated Clearnet Decoy (`deploy/tor/cloud_decoy_port.py`)**: Listens on `0.0.0.0:${PORT:-10000}` and returns `200 OK` (`{"status":"ok"}`) on `/` and `/health` to satisfy Render's platform health probe while having **zero** imports from `app/`, **zero** access to `/run/model-gate/uvicorn.sock`, and **zero** access to `GEMINI_API_KEY`.
+- **Unix Socket Dark-Web Proxy**: `uvicorn` binds exclusively to `/run/model-gate/uvicorn.sock` behind the embedded `tor` Hidden Service daemon.
+- **Permanent `.onion` Identity & SSH-Free Key Provisioning (`deploy/tor/generate_render_onion_secrets.py`)**: Generates a permanent Tor v3 `Ed25519` master keypair + deterministic 56-character `.onion` hostname, `x25519` client authorization keypair, and a pre-minted `BOOTSTRAP_VIRTUAL_KEY` (`vk_live_...`) that is idempotently seeded on container startup without requiring paid Render SSH shell access.
+
+```bash
+# 1. Generate permanent Tor v3 Ed25519 identity, x25519 client auth, and BOOTSTRAP_VIRTUAL_KEY locally
+python deploy/tor/generate_render_onion_secrets.py \
+  --client alice \
+  --models "limited-default,gemini-flash-lite" \
+  --rpm 15 \
+  --budget 50000 \
+  --out-dir ./tor_clients
+
+# 2. Deploy on Render using render.yaml (Dockerfile.onion-cloud) and paste the printed environment variables
+```
+
+#### Option C: Step-by-Step Manual Provisioning
 
 ```bash
 # 1. Copy the hardened Tor environment template
