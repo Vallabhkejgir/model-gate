@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -280,3 +283,92 @@ def test_generate_onion_client_auth_produces_valid_52_char_base32_x25519_keys(
     assert (tmp_path / "alice.auth").read_text(encoding="utf-8").strip() == cli_json[
         "server_auth_line"
     ]
+
+
+def test_bootstrap_onion_script_contract_and_lf_line_endings():
+    """Verify deploy/tor/bootstrap-onion.sh exists, uses LF line endings, and defines all required flags and workflow steps."""
+    repo_root = Path(__file__).resolve().parent.parent
+    script_path = repo_root / "deploy" / "tor" / "bootstrap-onion.sh"
+    assert script_path.exists(), "deploy/tor/bootstrap-onion.sh must exist"
+
+    raw_bytes = script_path.read_bytes()
+    assert b"\r\n" not in raw_bytes, "deploy/tor/bootstrap-onion.sh must use LF line endings only"
+
+    content = raw_bytes.decode("utf-8")
+    assert content.startswith("#!/usr/bin/env bash\n")
+    assert "set -euo pipefail" in content
+
+    required_tokens = [
+        "--client",
+        "--models",
+        "--rpm",
+        "--budget",
+        "--max-tokens",
+        "--max-input-chars",
+        "--out-dir",
+        "--skip-docker",
+        ".env.onion.example",
+        "generate_onion_client_auth.py",
+        "docker-compose.onion.yml",
+        "/var/lib/tor/model_gate/authorized_clients",
+        "/var/lib/tor/model_gate/hostname",
+        "cli.py",
+        "create-key",
+        "--socks5-hostname 127.0.0.1:9050",
+    ]
+    for token in required_tokens:
+        assert token in content, f"Expected token '{token}' in deploy/tor/bootstrap-onion.sh"
+
+
+def test_bootstrap_onion_skip_docker_execution(tmp_path: Path):
+    """Execute deploy/tor/bootstrap-onion.sh --skip-docker in an isolated temp workspace and verify .env + x25519 keys."""
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        return
+
+    repo_root = Path(__file__).resolve().parent.parent
+    (tmp_path / "deploy" / "tor").mkdir(parents=True)
+    shutil.copy2(repo_root / ".env.onion.example", tmp_path / ".env.onion.example")
+    shutil.copy2(
+        repo_root / "deploy" / "tor" / "bootstrap-onion.sh",
+        tmp_path / "deploy" / "tor" / "bootstrap-onion.sh",
+    )
+    shutil.copy2(
+        repo_root / "deploy" / "tor" / "generate_onion_client_auth.py",
+        tmp_path / "deploy" / "tor" / "generate_onion_client_auth.py",
+    )
+
+    env = os.environ.copy()
+    env["GEMINI_API_KEY"] = "AIzaSyTestBootstrapInjectionKey12345"
+
+    proc = subprocess.run(
+        [
+            bash_bin,
+            "deploy/tor/bootstrap-onion.sh",
+            "--client",
+            "bob_client",
+            "--out-dir",
+            "./custom_tor_clients",
+            "--skip-docker",
+        ],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"bootstrap-onion.sh failed: {proc.stderr}\n{proc.stdout}"
+
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "replace_with_64_hex_char_csprng_secret_pepper" not in env_text
+    assert "replace_with_64_hex_char_csprng_admin_master_key" not in env_text
+    assert "GEMINI_API_KEY=AIzaSyTestBootstrapInjectionKey12345" in env_text
+
+    auth_file = tmp_path / "custom_tor_clients" / "bob_client.auth"
+    priv_file = tmp_path / "custom_tor_clients" / "bob_client.auth_private"
+    assert auth_file.exists()
+    assert priv_file.exists()
+    assert auth_file.read_text(encoding="utf-8").strip().startswith("descriptor:x25519:")
+    assert ":descriptor:x25519:" in priv_file.read_text(encoding="utf-8").strip()
+
+

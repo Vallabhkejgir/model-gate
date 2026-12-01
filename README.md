@@ -140,6 +140,30 @@ for chunk in stream:
 
 ### Provisioning & Launching the `.onion` Stack
 
+#### Option A: One-Command Turnkey Bootstrap (`deploy/tor/bootstrap-onion.sh`)
+
+Run the turnkey bootstrap script to initialize `.env` with fresh 64-hex CSPRNG secrets, mint a Tor v3 `x25519` client authorization keypair, inject `<client>.auth` into the `tor-hs` volume, launch the 2-container stack, stamp the generated 56-character `.onion` hostname into `<client>.auth_private`, and issue a scoped `vk_live_...` virtual consumer key in one command:
+
+```bash
+GEMINI_API_KEY="AIzaSyYourRealGeminiKeyHere" \
+  bash deploy/tor/bootstrap-onion.sh \
+    --client alice \
+    --models "limited-default,gemini-flash-lite" \
+    --rpm 15 \
+    --budget 50000 \
+    --max-tokens 1024 \
+    --max-input-chars 16000 \
+    --out-dir ./tor_clients
+```
+
+For offline credential generation and verification without launching Docker containers, pass `--skip-docker`:
+
+```bash
+bash deploy/tor/bootstrap-onion.sh --client alice --out-dir ./tor_clients --skip-docker
+```
+
+#### Option B: Step-by-Step Manual Provisioning
+
 ```bash
 # 1. Copy the hardened Tor environment template
 cp .env.onion.example .env
