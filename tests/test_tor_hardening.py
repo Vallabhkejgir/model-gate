@@ -18,7 +18,13 @@ from app.config import reload_settings
 from app.database import init_db
 from app.main import app
 from app.security import parse_virtual_key_id
-from deploy.tor.cloud_decoy_port import build_decoy_response
+from deploy.tor.cloud_decoy_port import (
+    CloudDecoyHandler,
+    build_decoy_response,
+    ping_keepalive_once,
+    resolve_keepalive_interval,
+    resolve_keepalive_url,
+)
 from deploy.tor.generate_onion_client_auth import (
     build_tor_auth_records,
     generate_x25519_keypair_b32,
@@ -565,6 +571,57 @@ def test_generate_render_onion_secrets_runs_from_external_working_directory(
     assert payload["client_name"] == "ext_cwd_user"
     assert payload["TOR_HS_HOSTNAME"].endswith(".onion")
     assert (tmp_path / "ext_out" / "ext_cwd_user.auth_private").exists()
+
+
+def test_cloud_decoy_self_keepalive_url_resolution_and_ping():
+    """Verify resolve_keepalive_url(), resolve_keepalive_interval(), and ping_keepalive_once() against a live decoy HTTPServer."""
+    from http.server import HTTPServer
+    import threading
+
+    # 1. URL resolution priority: KEEPALIVE_URL > RENDER_EXTERNAL_URL/health > disabled
+    assert (
+        resolve_keepalive_url({"RENDER_EXTERNAL_URL": "https://model-gate-onion.onrender.com/"})
+        == "https://model-gate-onion.onrender.com/health"
+    )
+    assert (
+        resolve_keepalive_url(
+            {
+                "KEEPALIVE_URL": "https://custom-ping.example.com/health",
+                "RENDER_EXTERNAL_URL": "https://model-gate-onion.onrender.com",
+            }
+        )
+        == "https://custom-ping.example.com/health"
+    )
+    assert (
+        resolve_keepalive_url(
+            {
+                "KEEPALIVE_ENABLED": "false",
+                "RENDER_EXTERNAL_URL": "https://model-gate-onion.onrender.com",
+            }
+        )
+        == ""
+    )
+    assert resolve_keepalive_url({}) == ""
+
+    # 2. Interval resolution and clamping
+    assert resolve_keepalive_interval({}) == 600.0
+    assert resolve_keepalive_interval({"KEEPALIVE_INTERVAL_SECONDS": "10"}, min_seconds=30.0) == 30.0
+    assert resolve_keepalive_interval({"KEEPALIVE_INTERVAL_SECONDS": "420"}, min_seconds=30.0) == 420.0
+
+    # 3. Live loopback ping against CloudDecoyHandler
+    server = HTTPServer(("127.0.0.1", 0), CloudDecoyHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status = ping_keepalive_once(f"http://127.0.0.1:{port}/health", timeout=5.0)
+        assert status == 200
+        # Unreachable endpoint returns 0 without raising
+        assert ping_keepalive_once("http://127.0.0.1:1/health", timeout=0.5) == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 
 

@@ -55,3 +55,7 @@ services:
         value: "360.0"
       - key: SSE_HEARTBEAT_INTERVAL_SECONDS
         value: "10.0"
+      - key: KEEPALIVE_ENABLED
+        value: "true"
+      - key: KEEPALIVE_INTERVAL_SECONDS
+        value: "600"
