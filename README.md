@@ -60,7 +60,7 @@ UPSTREAM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
 ADMIN_MASTER_KEY=replace_with_a_strong_operator_master_key
 KEY_HASH_PEPPER=replace_with_a_random_32_byte_pepper
 DEFAULT_LIMITED_MODEL=limited-default
-MODEL_MAP={"limited-default":"gemini-2.5-flash","gemini-flash-lite":"gemini-2.5-flash-lite","gemini-flash":"gemini-2.5-flash"}
+MODEL_MAP={"limited-default":"gemini-4-argon","gemini-flash-lite":"gemini-flash-lite-latest","gemini-flash":"gemini-flash-latest"}
 ```
 
 ### 3. Run the Proxy Server

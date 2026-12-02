@@ -12,9 +12,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DEFAULT_MODEL_MAP: Dict[str, str] = {
-    "limited-default": "gemini-2.5-flash",
-    "gemini-flash-lite": "gemini-2.5-flash-lite",
-    "gemini-flash": "gemini-2.5-flash",
+    "limited-default": "gemini-4-argon",
+    "gemini-flash-lite": "gemini-flash-lite-latest",
+    "gemini-flash": "gemini-flash-latest",
 }
 
 

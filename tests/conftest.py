@@ -55,9 +55,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         bootstrap_key_records="",
         default_limited_model="limited-default",
         model_map={
-            "limited-default": "gemini-2.5-flash",
-            "gemini-flash-lite": "gemini-2.5-flash-lite",
-            "gemini-flash": "gemini-2.5-flash",
+            "limited-default": "gemini-4-argon",
+            "gemini-flash-lite": "gemini-flash-lite-latest",
+            "gemini-flash": "gemini-flash-latest",
         },
     )
     init_db(db_file)
