@@ -201,25 +201,140 @@ docker exec model-gate-app python cli.py create-key \
   --budget 50000
 ```
 
-### Connecting via Tor (`socks5h://`)
+### Consumer Quick-Start Guide: Using Your Proxy API Key Over Tor (`.onion`)
 
-Consumers **must** use `socks5h://` (or `curl --socks5-hostname`) so `.onion` resolution occurs inside the Tor SOCKS5 tunnel:
+If you were given a **Virtual API Key (`vk_live_...`)** and a **`.onion` Proxy Base URL** (`http://<56-char-id>.onion/v1`), this proxy is **100% OpenAI-compatible** — with one key requirement: **your traffic must route through the Tor network**. Normal internet connections cannot open `.onion` addresses.
 
+#### 1. What You Need From the Operator
+- **Proxy Base URL**: `http://<56-char-id>.onion/v1`
+- **Virtual API Key**: `vk_live_<8-hex-id>_<secret>`
+- **Allowed Models**: `"limited-default"`, `"gemini-flash-lite"`, or `"gemini-flash"` (as enabled on your key)
+
+---
+
+#### 2. Where & How You Can Use Your Key (3 Easy Options)
+
+##### Option 1: Google Colab / Jupyter Notebook (Cloud Notebook — Zero Local Setup)
+Run **Cell 1** once to start Tor inside your Colab notebook, then run **Cell 2** to use the standard `OpenAI` Python SDK:
+
+**Cell 1 — Install & Start Tor in Colab (takes ~8 seconds):**
+```python
+!apt-get update -qq && apt-get install -y -qq tor
+!pip install -q socksio "httpcore[socks]" "httpx[socks]" openai
+
+import os, pathlib, subprocess, time
+
+torrc = pathlib.Path("/tmp/colab_torrc")
+torrc.write_text("SocksPort 9050\nDataDirectory /tmp/tor_data\nLog notice file /tmp/tor.log\n")
+!pkill -f "tor -f /tmp/colab_torrc" || true
+subprocess.Popen(["tor", "-f", "/tmp/colab_torrc"])
+
+for _ in range(30):
+    time.sleep(1)
+    if pathlib.Path("/tmp/tor.log").exists() and "Bootstrapped 100%" in pathlib.Path("/tmp/tor.log").read_text():
+        print("Tor is ready on socks5://127.0.0.1:9050")
+        break
+```
+
+**Cell 2 — Use the OpenAI Python SDK Over Tor:**
 ```python
 import httpx
 from openai import OpenAI
 
-http_client = httpx.Client(
-    proxy="socks5h://127.0.0.1:9050",
-    timeout=httpx.Timeout(connect=30.0, read=360.0, write=30.0, pool=30.0),
+client = OpenAI(
+    base_url="http://<56-char-id>.onion/v1",
+    api_key="vk_live_<your_virtual_key>",
+    http_client=httpx.Client(
+        proxy="socks5://127.0.0.1:9050",
+        timeout=httpx.Timeout(connect=60.0, read=360.0, write=60.0, pool=60.0),
+    ),
 )
 
-client = OpenAI(
-    base_url="http://your56characterv3onionaddresshere234567abcdef.onion/v1",
-    api_key="vk_live_a1b2c3d4_your_issued_virtual_key_secret",
-    http_client=http_client,
+# 1. Check which models your key can access
+models = client.models.list()
+print("Permitted models:", [m.id for m in models.data])
+
+# 2. Standard Chat Completion
+response = client.chat.completions.create(
+    model="limited-default",
+    messages=[{"role": "user", "content": "Explain quantum tunneling in two sentences."}],
 )
+print(response.choices[0].message.content)
+
+# 3. Streaming Chat Completion
+stream = client.chat.completions.create(
+    model="limited-default",
+    messages=[{"role": "user", "content": "Write a haiku about dark-web APIs."}],
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
 ```
+
+---
+
+##### Option 2: On Your Laptop (Windows / macOS / Linux) with Tor Browser or `tor`
+1. **Start Tor on your machine**:
+   - **Easiest (Tor Browser)**: Open **Tor Browser** and keep it running in the background. It automatically exposes a local SOCKS5 proxy at `socks5://127.0.0.1:9150`.
+   - **CLI (`tor` daemon)**: Run `tor` in the background (`apt install tor` / `brew install tor`). It exposes a local SOCKS5 proxy at `socks5://127.0.0.1:9050`.
+2. **Install the Python dependencies**:
+   ```bash
+   pip install "httpx[socks]" socksio openai
+   ```
+3. **Run your Python code** (use port `9150` for Tor Browser, or `9050` for standalone `tor`):
+   ```python
+   import httpx
+   from openai import OpenAI
+
+   client = OpenAI(
+       base_url="http://<56-char-id>.onion/v1",
+       api_key="vk_live_<your_virtual_key>",
+       http_client=httpx.Client(proxy="socks5://127.0.0.1:9150", timeout=120.0),
+   )
+
+   res = client.chat.completions.create(
+       model="limited-default",
+       messages=[{"role": "user", "content": "Hello from my laptop over Tor!"}],
+   )
+   print(res.choices[0].message.content)
+   ```
+
+---
+
+##### Option 3: Terminal (`curl`) or Existing Apps Without Code Changes (`ALL_PROXY`)
+- **`curl` from Terminal** (use `--socks5-hostname` so `.onion` DNS resolves inside Tor):
+  ```bash
+  curl --socks5-hostname 127.0.0.1:9150 \
+    -H "Authorization: Bearer vk_live_<your_virtual_key>" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"limited-default","messages":[{"role":"user","content":"Ping over Tor!"}]}' \
+    "http://<56-char-id>.onion/v1/chat/completions"
+  ```
+- **Zero-Code-Change Mode for Existing Python / LangChain / LiteLLM Scripts**:
+  Set the `ALL_PROXY` environment variable in your terminal before running your script — `httpx` and `OpenAI()` automatically route through Tor without changing a single line of Python:
+  ```bash
+  # Linux / macOS
+  export ALL_PROXY="socks5://127.0.0.1:9150"
+  export OPENAI_BASE_URL="http://<56-char-id>.onion/v1"
+  export OPENAI_API_KEY="vk_live_<your_virtual_key>"
+
+  # Windows PowerShell
+  $env:ALL_PROXY="socks5://127.0.0.1:9150"
+  $env:OPENAI_BASE_URL="http://<56-char-id>.onion/v1"
+  $env:OPENAI_API_KEY="vk_live_<your_virtual_key>"
+  ```
+
+---
+
+#### 3. Troubleshooting Common Consumer Errors
+| Error Message | Cause | Fix |
+| :--- | :--- | :--- |
+| `ConnectionError` / `Name or service not known` | Your script is sending traffic over normal Wi-Fi instead of Tor. | Make sure Tor Browser (`127.0.0.1:9150`) or `tor` (`127.0.0.1:9050`) is running and `http_client=httpx.Client(proxy="socks5://...")` is set. |
+| `` `socksio` package is not installed `` | Python's `httpx` needs `socksio` for SOCKS5 tunnels. | Run `pip install socksio "httpcore[socks]" "httpx[socks]"` (and restart your Jupyter/Colab kernel if `httpx` was already imported). |
+| `401 Unauthorized` (`invalid_api_key`) | Your `vk_live_...` key is mistyped, expired, or revoked. | Check your `Authorization: Bearer vk_live_...` key string with the operator. |
+| `403 Forbidden` (`model_not_allowed`) | You requested a model not in your key's allowlist. | Call `client.models.list()` first to see the exact model names permitted for your key. |
+| `429 Too Many Requests` | You exceeded your RPM rate limit or total token budget. | Wait 60 seconds (for RPM limit) or ask the operator to increase/reset your token budget. |
 
 ---
 
