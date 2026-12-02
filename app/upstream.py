@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from typing import Any, AsyncGenerator, Callable, Dict, Optional, Tuple
 
@@ -121,6 +122,14 @@ def map_upstream_error(
     """
     cfg = settings or get_settings()
 
+    if status_code != 200:
+        snippet = (raw_body or "")[:300]
+        print(
+            f"[model-gate upstream] HTTP {status_code}: {redact_secrets(snippet, cfg)}",
+            file=sys.stderr,
+            flush=True,
+        )
+
     if status_code in (401, 403):
         return (
             502,
@@ -166,10 +175,43 @@ def map_upstream_error(
             ),
         )
 
+    if status_code == 404:
+        safe_detail = "Upstream model or endpoint not found (HTTP 404). Verify UPSTREAM_BASE_URL and MODEL_MAP."
+        try:
+            parsed = json.loads(raw_body)
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error")
+                if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
+                    candidate = redact_secrets(err_obj["message"], cfg).strip()
+                    if candidate and len(candidate) <= 400:
+                        safe_detail = candidate
+        except Exception:
+            pass
+        return (
+            502,
+            build_openai_error(
+                message=safe_detail,
+                error_type="upstream_error",
+                code="upstream_not_found",
+                settings=cfg,
+            ),
+        )
+
+    if status_code == 503:
+        return (
+            503,
+            build_openai_error(
+                message="Upstream model is temporarily overloaded (HTTP 503), please retry shortly.",
+                error_type="upstream_error",
+                code="upstream_overloaded",
+                settings=cfg,
+            ),
+        )
+
     return (
         502,
         build_openai_error(
-            message="Upstream model provider returned an unexpected error.",
+            message=f"Upstream model provider returned an unexpected error (HTTP {status_code}).",
             error_type="upstream_error",
             code="upstream_service_error",
             settings=cfg,

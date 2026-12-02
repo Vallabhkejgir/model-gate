@@ -14,10 +14,11 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.config import reload_settings
+from app.config import _normalize_upstream_base_url, reload_settings
 from app.database import init_db
 from app.main import app
 from app.security import parse_virtual_key_id
+from app.upstream import map_upstream_error
 from deploy.tor.cloud_decoy_port import (
     CloudDecoyHandler,
     build_decoy_response,
@@ -621,6 +622,81 @@ def test_cloud_decoy_self_keepalive_url_resolution_and_ping():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_normalize_upstream_base_url_and_map_upstream_error_404_503(capsys):
+    """Verify _normalize_upstream_base_url fixes common Render URL typos and map_upstream_error handles 404/503 with zero-leak stderr logging."""
+    expected_base = "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert (
+        _normalize_upstream_base_url(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        )
+        == expected_base
+    )
+    assert (
+        _normalize_upstream_base_url(
+            "https://generativelanguage.googleapis.com/v1beta/"
+        )
+        == expected_base
+    )
+    assert (
+        _normalize_upstream_base_url("https://generativelanguage.googleapis.com")
+        == expected_base
+    )
+    assert (
+        _normalize_upstream_base_url("https://generativelanguage.googleapis.com/v1")
+        == "https://generativelanguage.googleapis.com/v1/openai"
+    )
+
+    cfg = reload_settings(
+        gemini_api_key=DUMMY_GEMINI_KEY,
+        admin_master_key=DUMMY_ADMIN_KEY,
+        key_hash_pepper=DUMMY_PEPPER,
+        upstream_base_url="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    )
+    assert cfg.upstream_base_url == expected_base
+
+    # 1. Upstream 404 with JSON message containing secret is scrubbed and mapped to upstream_not_found
+    st_404, err_404 = map_upstream_error(
+        404,
+        json.dumps(
+            {
+                "error": {
+                    "message": f"models/gemini-unknown is not found for key {DUMMY_GEMINI_KEY}"
+                }
+            }
+        ),
+        settings=cfg,
+    )
+    assert st_404 == 502
+    assert err_404["error"]["code"] == "upstream_not_found"
+    assert DUMMY_GEMINI_KEY not in err_404["error"]["message"]
+    assert "models/gemini-unknown is not found" in err_404["error"]["message"]
+
+    # 2. Upstream 404 with HTML/non-JSON body falls back to helpful default message
+    st_404_html, err_404_html = map_upstream_error(
+        404, "<html>404 Not Found</html>", settings=cfg
+    )
+    assert st_404_html == 502
+    assert err_404_html["error"]["code"] == "upstream_not_found"
+    assert "Verify UPSTREAM_BASE_URL and MODEL_MAP" in err_404_html["error"]["message"]
+
+    # 3. Upstream 503 maps to 503 upstream_overloaded
+    st_503, err_503 = map_upstream_error(
+        503,
+        json.dumps({"error": {"message": f"The model is overloaded ({DUMMY_GEMINI_KEY})"}}),
+        settings=cfg,
+    )
+    assert st_503 == 503
+    assert err_503["error"]["code"] == "upstream_overloaded"
+    assert DUMMY_GEMINI_KEY not in err_503["error"]["message"]
+
+    # 4. Verify stderr diagnostic logs were emitted and scrubbed of DUMMY_GEMINI_KEY
+    stderr_out = capsys.readouterr().err
+    assert "[model-gate upstream] HTTP 404:" in stderr_out
+    assert "[model-gate upstream] HTTP 503:" in stderr_out
+    assert DUMMY_GEMINI_KEY not in stderr_out
+
 
 
 

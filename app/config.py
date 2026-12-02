@@ -42,6 +42,25 @@ def _normalize_database_url(raw: str | None) -> str:
     return cleaned
 
 
+def _normalize_upstream_base_url(raw: str | None) -> str:
+    """Normalize UPSTREAM_BASE_URL to prevent common copy-paste 404s on Render."""
+    default_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    if not raw or not raw.strip():
+        return default_url
+    cleaned = raw.strip().rstrip("/")
+    if cleaned.endswith("/chat/completions"):
+        cleaned = cleaned[: -len("/chat/completions")].rstrip("/")
+    lower = cleaned.lower()
+    if lower == "https://generativelanguage.googleapis.com":
+        return default_url
+    if lower in {
+        "https://generativelanguage.googleapis.com/v1beta",
+        "https://generativelanguage.googleapis.com/v1",
+    }:
+        return f"{cleaned}/openai"
+    return cleaned or default_url
+
+
 def _parse_bool(raw: str | None, default: bool) -> bool:
     """Parse boolean environment variable string."""
     if raw is None or not raw.strip():
@@ -67,12 +86,12 @@ class Settings:
         default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip()
     )
     upstream_base_url: str = field(
-        default_factory=lambda: os.environ.get(
-            "UPSTREAM_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
+        default_factory=lambda: _normalize_upstream_base_url(
+            os.environ.get(
+                "UPSTREAM_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            )
         )
-        .strip()
-        .rstrip("/")
     )
     admin_master_key: str = field(
         default_factory=lambda: os.environ.get(
@@ -206,6 +225,7 @@ class Settings:
 
     def __post_init__(self) -> None:
         self.database_url = _normalize_database_url(self.database_url)
+        self.upstream_base_url = _normalize_upstream_base_url(self.upstream_base_url)
 
     def storage_backend(self) -> str:
         """Return 'postgresql' when a Postgres DATABASE_URL is configured, else 'sqlite'."""
@@ -238,6 +258,8 @@ def reload_settings(**overrides) -> Settings:
         if hasattr(s, key):
             if key == "database_url":
                 value = _normalize_database_url(value)
+            elif key == "upstream_base_url":
+                value = _normalize_upstream_base_url(value)
             setattr(s, key, value)
     _settings = s
     return _settings
