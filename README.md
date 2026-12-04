@@ -60,7 +60,7 @@ UPSTREAM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
 ADMIN_MASTER_KEY=replace_with_a_strong_operator_master_key
 KEY_HASH_PEPPER=replace_with_a_random_32_byte_pepper
 DEFAULT_LIMITED_MODEL=limited-default
-MODEL_MAP={"limited-default":"gemini-2.5-flash","gemini-flash-lite":"gemini-2.5-flash-lite","gemini-flash":"gemini-2.5-flash"}
+MODEL_MAP={"limited-default":"gemini-4-argon","gemini-flash-lite":"gemini-flash-lite-latest","gemini-flash":"gemini-flash-latest"}
 ```
 
 ### 3. Run the Proxy Server
@@ -125,6 +125,216 @@ stream = client.chat.completions.create(
 for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="")
 ```
+
+---
+
+## Hardened Tor v3 Onion Service (`.onion`) Deployment
+
+`model-gate` includes a zero-clearnet, zero-trust Tor v3 Hidden Service deployment blueprint (`docker-compose.onion.yml`, `Dockerfile`, `deploy/tor/`, `deploy/firewall/egress-lockdown.sh`, and `deploy/systemd/model-gate.service`):
+
+1. **Zero Clearnet Ingress (`--uds /run/model-gate/uvicorn.sock`)**: Uvicorn binds exclusively to an in-memory `tmpfs` Unix domain socket shared with the `tor-hs` container. Zero host TCP ports are published.
+2. **Physical Control-Plane Separation (`ENABLE_ADMIN_ROUTES=false`)**: On the dark-web consumer `.onion` endpoint, `/admin` and `/admin/api/*` are completely unmounted. Operator key management runs out-of-band via `docker exec model-gate-app python cli.py ...` over SQLite WAL.
+3. **Mandatory Tor v3 `x25519` Client Authorization**: `deploy/tor/entrypoint.sh` refuses to start the hidden service unless at least one `*.auth` client public key is provisioned in `/var/lib/tor/model_gate/authorized_clients/`.
+4. **Pre-Parse OOM Payload Cap & Zero-Fingerprint Responses**: `HardenedRequestGuardMiddleware` validates `vk_live_<8-hex>_<secret>` token format before reading request body streams, caps request bodies at `MAX_REQUEST_BODY_BYTES=262144` (256 KiB), strips `/health` metadata (`HIDE_HEALTH_DETAILS=true`), and enforces strict security headers.
+5. **Outbound Egress Firewall Jail (`deploy/firewall/egress-lockdown.sh`)**: Restricts `model-gate` outbound clearnet TCP traffic exclusively to `generativelanguage.googleapis.com:443`.
+
+### Provisioning & Launching the `.onion` Stack
+
+#### Option A: One-Command Turnkey Bootstrap (`deploy/tor/bootstrap-onion.sh`)
+
+Run the turnkey bootstrap script to initialize `.env` with fresh 64-hex CSPRNG secrets, mint a Tor v3 `x25519` client authorization keypair, inject `<client>.auth` into the `tor-hs` volume, launch the 2-container stack, stamp the generated 56-character `.onion` hostname into `<client>.auth_private`, and issue a scoped `vk_live_...` virtual consumer key in one command:
+
+```bash
+GEMINI_API_KEY="AIzaSyYourRealGeminiKeyHere" \
+  bash deploy/tor/bootstrap-onion.sh \
+    --client alice \
+    --models "limited-default,gemini-flash-lite" \
+    --rpm 15 \
+    --budget 50000 \
+    --max-tokens 1024 \
+    --max-input-chars 16000 \
+    --out-dir ./tor_clients
+```
+
+For offline credential generation and verification without launching Docker containers, pass `--skip-docker`:
+
+```bash
+bash deploy/tor/bootstrap-onion.sh --client alice --out-dir ./tor_clients --skip-docker
+```
+
+#### Option B: Zero-Cost Render Free Docker Deployment (`Dockerfile.onion-cloud` + `render.yaml`)
+
+Deploy `model-gate` 24/7 for `$0` on Render's Free Docker Web Service tier (or Hugging Face Spaces Free Docker):
+- **Isolated Clearnet Decoy & Built-In 24/7 Self-Keepalive (`deploy/tor/cloud_decoy_port.py`)**: Listens on `0.0.0.0:${PORT:-10000}` and returns `200 OK` (`{"status":"ok"}`) on `/` and `/health` to satisfy Render's platform health probe while having **zero** imports from `app/`, **zero** access to `/run/model-gate/uvicorn.sock`, and **zero** access to `GEMINI_API_KEY`. When Render automatically injects `RENDER_EXTERNAL_URL` (or `KEEPALIVE_URL` is configured), a background daemon thread pings `${RENDER_EXTERNAL_URL}/health` through Render's external edge load balancer every `KEEPALIVE_INTERVAL_SECONDS=600` (10 minutes) so the free instance stays awake 24/7 without needing an external UptimeRobot account.
+- **Unix Socket Dark-Web Proxy**: `uvicorn` binds exclusively to `/run/model-gate/uvicorn.sock` behind the embedded `tor` Hidden Service daemon. Set `ENABLE_ADMIN_ROUTES=false` (default in `render.yaml`) for complete control-plane separation, or set `ENABLE_ADMIN_ROUTES=true` if you wish to access `/admin` inside Tor Browser over your `x25519`-authenticated `.onion` circuit.
+- **Permanent `.onion` Identity & SSH-Free Key Provisioning (`deploy/tor/generate_render_onion_secrets.py`)**: Generates a permanent Tor v3 `Ed25519` master keypair + deterministic 56-character `.onion` hostname, `x25519` client authorization keypair, and a pre-minted `BOOTSTRAP_VIRTUAL_KEY` (`vk_live_...`) that is idempotently seeded on container startup without requiring paid Render SSH shell access.
+
+```bash
+# 1. Generate permanent Tor v3 Ed25519 identity, x25519 client auth, and BOOTSTRAP_VIRTUAL_KEY locally
+python deploy/tor/generate_render_onion_secrets.py \
+  --client alice \
+  --models "limited-default,gemini-flash-lite" \
+  --rpm 15 \
+  --budget 50000 \
+  --out-dir ./tor_clients
+
+# 2. Deploy on Render using render.yaml (Dockerfile.onion-cloud) and paste the printed environment variables
+```
+
+#### Option C: Step-by-Step Manual Provisioning
+
+```bash
+# 1. Copy the hardened Tor environment template
+cp .env.onion.example .env
+
+# 2. Generate a Tor v3 x25519 client authorization keypair
+python deploy/tor/generate_onion_client_auth.py --client alice --out-dir ./tor_client_keys
+
+# 3. Launch the hardened 2-container stack (zero host TCP ports exposed)
+docker compose -f docker-compose.onion.yml up -d --build
+
+# 4. Issue a scoped consumer virtual key out-of-band via CLI
+docker exec model-gate-app python cli.py create-key \
+  --name "alice" \
+  --models "limited-default,gemini-flash-lite" \
+  --rpm 15 \
+  --budget 50000
+```
+
+### Consumer Quick-Start Guide: Using Your Proxy API Key Over Tor (`.onion`)
+
+If you were given a **Virtual API Key (`vk_live_...`)** and a **`.onion` Proxy Base URL** (`http://<56-char-id>.onion/v1`), this proxy is **100% OpenAI-compatible** — with one key requirement: **your traffic must route through the Tor network**. Normal internet connections cannot open `.onion` addresses.
+
+#### 1. What You Need From the Operator
+- **Proxy Base URL**: `http://<56-char-id>.onion/v1`
+- **Virtual API Key**: `vk_live_<8-hex-id>_<secret>`
+- **Allowed Models**: `"limited-default"`, `"gemini-flash-lite"`, or `"gemini-flash"` (as enabled on your key)
+
+---
+
+#### 2. Where & How You Can Use Your Key (3 Easy Options)
+
+##### Option 1: Google Colab / Jupyter Notebook (Cloud Notebook — Zero Local Setup)
+Run **Cell 1** once to start Tor inside your Colab notebook, then run **Cell 2** to use the standard `OpenAI` Python SDK:
+
+**Cell 1 — Install & Start Tor in Colab (takes ~8 seconds):**
+```python
+!apt-get update -qq && apt-get install -y -qq tor
+!pip install -q socksio "httpcore[socks]" "httpx[socks]" openai
+
+import os, pathlib, subprocess, time
+
+torrc = pathlib.Path("/tmp/colab_torrc")
+torrc.write_text("SocksPort 9050\nDataDirectory /tmp/tor_data\nLog notice file /tmp/tor.log\n")
+!pkill -f "tor -f /tmp/colab_torrc" || true
+subprocess.Popen(["tor", "-f", "/tmp/colab_torrc"])
+
+for _ in range(30):
+    time.sleep(1)
+    if pathlib.Path("/tmp/tor.log").exists() and "Bootstrapped 100%" in pathlib.Path("/tmp/tor.log").read_text():
+        print("Tor is ready on socks5://127.0.0.1:9050")
+        break
+```
+
+**Cell 2 — Use the OpenAI Python SDK Over Tor:**
+```python
+import httpx
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://<56-char-id>.onion/v1",
+    api_key="vk_live_<your_virtual_key>",
+    http_client=httpx.Client(
+        proxy="socks5://127.0.0.1:9050",
+        timeout=httpx.Timeout(connect=60.0, read=360.0, write=60.0, pool=60.0),
+    ),
+)
+
+# 1. Check which models your key can access
+models = client.models.list()
+print("Permitted models:", [m.id for m in models.data])
+
+# 2. Standard Chat Completion
+response = client.chat.completions.create(
+    model="limited-default",
+    messages=[{"role": "user", "content": "Explain quantum tunneling in two sentences."}],
+)
+print(response.choices[0].message.content)
+
+# 3. Streaming Chat Completion
+stream = client.chat.completions.create(
+    model="limited-default",
+    messages=[{"role": "user", "content": "Write a haiku about dark-web APIs."}],
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+```
+
+---
+
+##### Option 2: On Your Laptop (Windows / macOS / Linux) with Tor Browser or `tor`
+1. **Start Tor on your machine**:
+   - **Easiest (Tor Browser)**: Open **Tor Browser** and keep it running in the background. It automatically exposes a local SOCKS5 proxy at `socks5://127.0.0.1:9150`.
+   - **CLI (`tor` daemon)**: Run `tor` in the background (`apt install tor` / `brew install tor`). It exposes a local SOCKS5 proxy at `socks5://127.0.0.1:9050`.
+2. **Install the Python dependencies**:
+   ```bash
+   pip install "httpx[socks]" socksio openai
+   ```
+3. **Run your Python code** (use port `9150` for Tor Browser, or `9050` for standalone `tor`):
+   ```python
+   import httpx
+   from openai import OpenAI
+
+   client = OpenAI(
+       base_url="http://<56-char-id>.onion/v1",
+       api_key="vk_live_<your_virtual_key>",
+       http_client=httpx.Client(proxy="socks5://127.0.0.1:9150", timeout=120.0),
+   )
+
+   res = client.chat.completions.create(
+       model="limited-default",
+       messages=[{"role": "user", "content": "Hello from my laptop over Tor!"}],
+   )
+   print(res.choices[0].message.content)
+   ```
+
+---
+
+##### Option 3: Terminal (`curl`) or Existing Apps Without Code Changes (`ALL_PROXY`)
+- **`curl` from Terminal** (use `--socks5-hostname` so `.onion` DNS resolves inside Tor):
+  ```bash
+  curl --socks5-hostname 127.0.0.1:9150 \
+    -H "Authorization: Bearer vk_live_<your_virtual_key>" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"limited-default","messages":[{"role":"user","content":"Ping over Tor!"}]}' \
+    "http://<56-char-id>.onion/v1/chat/completions"
+  ```
+- **Zero-Code-Change Mode for Existing Python / LangChain / LiteLLM Scripts**:
+  Set the `ALL_PROXY` environment variable in your terminal before running your script — `httpx` and `OpenAI()` automatically route through Tor without changing a single line of Python:
+  ```bash
+  # Linux / macOS
+  export ALL_PROXY="socks5://127.0.0.1:9150"
+  export OPENAI_BASE_URL="http://<56-char-id>.onion/v1"
+  export OPENAI_API_KEY="vk_live_<your_virtual_key>"
+
+  # Windows PowerShell
+  $env:ALL_PROXY="socks5://127.0.0.1:9150"
+  $env:OPENAI_BASE_URL="http://<56-char-id>.onion/v1"
+  $env:OPENAI_API_KEY="vk_live_<your_virtual_key>"
+  ```
+
+---
+
+#### 3. Troubleshooting Common Consumer Errors
+| Error Message | Cause | Fix |
+| :--- | :--- | :--- |
+| `ConnectionError` / `Name or service not known` | Your script is sending traffic over normal Wi-Fi instead of Tor. | Make sure Tor Browser (`127.0.0.1:9150`) or `tor` (`127.0.0.1:9050`) is running and `http_client=httpx.Client(proxy="socks5://...")` is set. |
+| `` `socksio` package is not installed `` | Python's `httpx` needs `socksio` for SOCKS5 tunnels. | Run `pip install socksio "httpcore[socks]" "httpx[socks]"` (and restart your Jupyter/Colab kernel if `httpx` was already imported). |
+| `401 Unauthorized` (`invalid_api_key`) | Your `vk_live_...` key is mistyped, expired, or revoked. | Check your `Authorization: Bearer vk_live_...` key string with the operator. |
+| `403 Forbidden` (`model_not_allowed`) | You requested a model not in your key's allowlist. | Call `client.models.list()` first to see the exact model names permitted for your key. |
+| `429 Too Many Requests` | You exceeded your RPM rate limit or total token budget. | Wait 60 seconds (for RPM limit) or ask the operator to increase/reset your token budget. |
 
 ---
 

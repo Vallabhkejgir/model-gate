@@ -1,0 +1,35 @@
+# Disable all client SOCKS, relay, and exit functionality
+SocksPort 0
+ORPort 0
+DirPort 0
+ClientOnly 1
+ExitRelay 0
+ExitPolicy reject *:*
+
+# Zero-PII logging and disk write reduction
+SafeLogging 1
+Log notice stdout
+AvoidDiskWrites 1
+DataDirectory /var/lib/tor
+
+# Built-in Guard Discovery & Circuit Side-Channel Protection
+VanguardsLiteEnabled 1
+
+# Consumer .onion Hidden Service -> Unix Domain Socket
+HiddenServiceDir /var/lib/tor/model_gate
+HiddenServiceVersion 3
+HiddenServicePort 80 unix:/run/model-gate/uvicorn.sock
+
+# Circuit & Stream Exhaustion Defenses
+HiddenServiceMaxStreams 50
+HiddenServiceMaxStreamsCloseCircuit 1
+
+# Introduction Point DoS Defenses (rate-limits INTRODUCE2 cells at the intro relay)
+HiddenServiceEnableIntroDoSDefense 1
+HiddenServiceEnableIntroDoSRatePerSec 15
+HiddenServiceEnableIntroDoSBurstPerSec 100
+
+# Equi-X Proof-of-Work (PoW) Dynamic Rendezvous Defense
+HiddenServicePoWDefensesEnabled 1
+HiddenServicePoWQueueRate 25
+HiddenServicePoWQueueBurst 100

@@ -31,14 +31,51 @@ router = APIRouter(prefix="/admin", tags=["Admin Control Plane"])
 
 _STATIC_ADMIN_HTML = Path(__file__).resolve().parent.parent / "static" / "admin.html"
 ADMIN_SESSION_COOKIE = "mg_admin_session"
+ADMIN_AUTH_FAILURES_BUCKET = "__admin_auth_failures__"
+ADMIN_CSP_POLICY = (
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _record_admin_auth_failure_or_lockout() -> None:
+    """Record a failed operator authentication attempt and raise 429 when threshold is exceeded."""
+    settings = get_settings()
+    limit = max(1, int(settings.admin_auth_failure_rpm_limit))
+    allowed, _ = rate_limiter.check_and_record(ADMIN_AUTH_FAILURES_BUCKET, limit)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed operator authentication attempts. Please try again later.",
+        )
+
+
+def _ensure_admin_not_locked_out() -> None:
+    """Reject operator auth attempts immediately while the failure lockout window is saturated."""
+    settings = get_settings()
+    limit = max(1, int(settings.admin_auth_failure_rpm_limit))
+    if rate_limiter.get_remaining(ADMIN_AUTH_FAILURES_BUCKET, limit) <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed operator authentication attempts. Please try again later.",
+        )
 
 
 def require_admin_auth(request: Request) -> None:
     """Authenticate operator requests using X-Admin-Key, Authorization: Bearer, or mg_admin_session cookie."""
+    _ensure_admin_not_locked_out()
+
     header_key = request.headers.get("X-Admin-Key", "").strip()
     if header_key:
         if verify_admin_key(header_key):
             return
+        _record_admin_auth_failure_or_lockout()
         raise HTTPException(
             status_code=401,
             detail="Invalid or missing operator admin key.",
@@ -50,14 +87,21 @@ def require_admin_auth(request: Request) -> None:
         if bearer_key:
             if verify_admin_key(bearer_key):
                 return
+            _record_admin_auth_failure_or_lockout()
             raise HTTPException(
                 status_code=401,
                 detail="Invalid or missing operator admin key.",
             )
 
     cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE, "").strip()
-    if cookie_token and verify_admin_session_token(cookie_token):
-        return
+    if cookie_token:
+        if verify_admin_session_token(cookie_token):
+            return
+        _record_admin_auth_failure_or_lockout()
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing operator admin key.",
+        )
 
     raise HTTPException(
         status_code=401,
@@ -68,6 +112,8 @@ def require_admin_auth(request: Request) -> None:
 @router.post("/api/session")
 async def create_admin_session(request: Request) -> JSONResponse:
     """Validate operator admin key and set an HttpOnly signed session cookie."""
+    _ensure_admin_not_locked_out()
+
     candidate = request.headers.get("X-Admin-Key", "").strip()
     if not candidate:
         auth_header = request.headers.get("Authorization", "").strip()
@@ -83,6 +129,7 @@ async def create_admin_session(request: Request) -> JSONResponse:
             pass
 
     if not candidate or not verify_admin_key(candidate):
+        _record_admin_auth_failure_or_lockout()
         raise HTTPException(
             status_code=401,
             detail="Invalid or missing operator admin key.",
@@ -112,14 +159,26 @@ async def logout_admin_session() -> JSONResponse:
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
 async def serve_admin_dashboard() -> HTMLResponse:
-    """Serve the built-in operator web dashboard."""
+    """Serve the built-in operator web dashboard with strict dark-web CSP headers."""
+    sec_headers = {
+        "Content-Security-Policy": ADMIN_CSP_POLICY,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
     if not _STATIC_ADMIN_HTML.exists():
         return HTMLResponse(
-            content="<h1>Admin UI file missing</h1>", status_code=404
+            content="<h1>Admin UI file missing</h1>",
+            status_code=404,
+            headers=sec_headers,
         )
     return HTMLResponse(
         content=_STATIC_ADMIN_HTML.read_text(encoding="utf-8"),
         status_code=200,
+        headers=sec_headers,
     )
 
 

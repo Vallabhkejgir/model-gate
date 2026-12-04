@@ -12,9 +12,9 @@ class ChatMessage(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    role: str
+    role: str = Field(..., min_length=1, max_length=32)
     content: Union[str, List[Dict[str, Any]], None] = ""
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=128)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -22,8 +22,8 @@ class ChatCompletionRequest(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    model: str
-    messages: List[ChatMessage] = Field(..., min_length=1)
+    model: str = Field(..., min_length=1, max_length=128)
+    messages: List[ChatMessage] = Field(..., min_length=1, max_length=256)
     stream: bool = False
     max_tokens: Optional[int] = None
     max_completion_tokens: Optional[int] = None

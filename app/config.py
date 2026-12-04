@@ -42,6 +42,42 @@ def _normalize_database_url(raw: str | None) -> str:
     return cleaned
 
 
+def _normalize_upstream_base_url(raw: str | None) -> str:
+    """Normalize UPSTREAM_BASE_URL to prevent common copy-paste 404s on Render."""
+    default_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    if not raw or not raw.strip():
+        return default_url
+    cleaned = raw.strip().rstrip("/")
+    if cleaned.endswith("/chat/completions"):
+        cleaned = cleaned[: -len("/chat/completions")].rstrip("/")
+    lower = cleaned.lower()
+    if lower == "https://generativelanguage.googleapis.com":
+        return default_url
+    if lower in {
+        "https://generativelanguage.googleapis.com/v1beta",
+        "https://generativelanguage.googleapis.com/v1",
+    }:
+        return f"{cleaned}/openai"
+    return cleaned or default_url
+
+
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    """Parse boolean environment variable string."""
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_cors_origins(raw: str | None) -> tuple[str, ...]:
+    """Parse comma-separated CORS origins; 'none' or empty disables wildcard CORS."""
+    if raw is None:
+        return ("*",)
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in {"none", "false", "off", "[]"}:
+        return ()
+    return tuple(item.strip() for item in cleaned.split(",") if item.strip())
+
+
 @dataclass
 class Settings:
     """Application settings loaded from environment variables."""
@@ -50,12 +86,12 @@ class Settings:
         default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip()
     )
     upstream_base_url: str = field(
-        default_factory=lambda: os.environ.get(
-            "UPSTREAM_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
+        default_factory=lambda: _normalize_upstream_base_url(
+            os.environ.get(
+                "UPSTREAM_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            )
         )
-        .strip()
-        .rstrip("/")
     )
     admin_master_key: str = field(
         default_factory=lambda: os.environ.get(
@@ -96,6 +132,41 @@ class Settings:
     bootstrap_key_records: str = field(
         default_factory=lambda: os.environ.get("BOOTSTRAP_KEY_RECORDS", "").strip()
     )
+    bootstrap_virtual_key: str = field(
+        default_factory=lambda: os.environ.get("BOOTSTRAP_VIRTUAL_KEY", "").strip()
+    )
+    bootstrap_key_name: str = field(
+        default_factory=lambda: os.environ.get(
+            "BOOTSTRAP_KEY_NAME", "render-client"
+        ).strip()
+        or "render-client"
+    )
+    bootstrap_key_models: str = field(
+        default_factory=lambda: os.environ.get(
+            "BOOTSTRAP_KEY_MODELS", "limited-default,gemini-flash-lite"
+        ).strip()
+        or "limited-default,gemini-flash-lite"
+    )
+    bootstrap_key_rpm: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_RPM", "15") or "15"
+        )
+    )
+    bootstrap_key_budget: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_BUDGET", "50000") or "50000"
+        )
+    )
+    bootstrap_key_max_tokens: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_MAX_TOKENS", "1024") or "1024"
+        )
+    )
+    bootstrap_key_max_input_chars: int = field(
+        default_factory=lambda: int(
+            os.environ.get("BOOTSTRAP_KEY_MAX_INPUT_CHARS", "16000") or "16000"
+        )
+    )
     upstream_timeout_seconds: float = field(
         default_factory=lambda: float(
             os.environ.get("UPSTREAM_TIMEOUT_SECONDS", "60.0")
@@ -121,9 +192,40 @@ class Settings:
             os.environ.get("UPSTREAM_MAX_KEEPALIVE_CONNECTIONS", "20")
         )
     )
+    enable_admin_routes: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("ENABLE_ADMIN_ROUTES"), default=True
+        )
+    )
+    enable_public_health: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("ENABLE_PUBLIC_HEALTH"), default=True
+        )
+    )
+    hide_health_details: bool = field(
+        default_factory=lambda: _parse_bool(
+            os.environ.get("HIDE_HEALTH_DETAILS"), default=False
+        )
+    )
+    max_request_body_bytes: int = field(
+        default_factory=lambda: int(
+            os.environ.get("MAX_REQUEST_BODY_BYTES", "262144")
+        )
+    )
+    admin_auth_failure_rpm_limit: int = field(
+        default_factory=lambda: int(
+            os.environ.get("ADMIN_AUTH_FAILURE_RPM_LIMIT", "5")
+        )
+    )
+    cors_allow_origins: tuple[str, ...] = field(
+        default_factory=lambda: _parse_cors_origins(
+            os.environ.get("CORS_ALLOW_ORIGINS")
+        )
+    )
 
     def __post_init__(self) -> None:
         self.database_url = _normalize_database_url(self.database_url)
+        self.upstream_base_url = _normalize_upstream_base_url(self.upstream_base_url)
 
     def storage_backend(self) -> str:
         """Return 'postgresql' when a Postgres DATABASE_URL is configured, else 'sqlite'."""
@@ -156,6 +258,8 @@ def reload_settings(**overrides) -> Settings:
         if hasattr(s, key):
             if key == "database_url":
                 value = _normalize_database_url(value)
+            elif key == "upstream_base_url":
+                value = _normalize_upstream_base_url(value)
             setattr(s, key, value)
     _settings = s
     return _settings

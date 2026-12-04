@@ -79,7 +79,7 @@ def test_model_alias_mapping_max_tokens_clamping_and_system_prompt_injection(
                 "id": "chatcmpl-999",
                 "object": "chat.completion",
                 "created": 1700000100,
-                "model": "gemini-2.5-flash-lite",
+                "model": "gemini-flash-lite-latest",
                 "choices": [
                     {
                         "index": 0,
@@ -113,7 +113,7 @@ def test_model_alias_mapping_max_tokens_clamping_and_system_prompt_injection(
     assert resp.status_code == 200
 
     # Verify upstream received mapped model, clamped max_tokens, and forced system prompt
-    assert captured_payload["model"] == "gemini-2.5-flash-lite"
+    assert captured_payload["model"] == "gemini-flash-lite-latest"
     assert captured_payload["max_tokens"] == 128
     assert len(captured_payload["messages"]) == 2
     assert captured_payload["messages"][0] == {
@@ -161,9 +161,9 @@ def test_streaming_sse_openai_compatibility_and_token_accounting(
 ):
     """Streaming chat completion yields OpenAI SSE chunks with virtual model alias and updates token usage."""
     sse_stream = (
-        'data: {"id":"chatcmpl-s1","object":"chat.completion.chunk","model":"gemini-2.5-flash",'
+        'data: {"id":"chatcmpl-s1","object":"chat.completion.chunk","model":"gemini-4-argon",'
         '"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}\n\n'
-        'data: {"id":"chatcmpl-s1","object":"chat.completion.chunk","model":"gemini-2.5-flash",'
+        'data: {"id":"chatcmpl-s1","object":"chat.completion.chunk","model":"gemini-4-argon",'
         '"choices":[{"index":0,"delta":{"content":"world!"},"finish_reason":"stop"}],'
         '"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
         "data: [DONE]\n\n"
